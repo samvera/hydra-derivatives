@@ -1,10 +1,18 @@
 # frozen_string_literal: true
 require 'mini_magick'
+require 'open3'
 require 'ruby-vips'
+require 'tmpdir'
 
 module Hydra::Derivatives::Processors
   class Image < Processor
+    class Jp2DecodeError < StandardError; end
+
+    JP2_SIGNATURES = ["\x00\x00\x00\x0CjP  \r\n\x87\n".b, "\xFF\x4F\xFF\x51".b].freeze
+
     class_attribute :timeout
+    # Process.spawn limits for the OpenJPEG tools that read JP2 sources; macOS rejects RLIMIT_AS.
+    class_attribute :jp2_decoder_limits, default: { rlimit_cpu: 60 }.merge(RUBY_PLATFORM.include?('linux') ? { rlimit_as: 2 * 1024**3 } : {})
 
     def process
       timeout ? process_with_timeout : create_resized_image
@@ -112,7 +120,20 @@ module Hydra::Derivatives::Processors
           # Vips specifies pdf layers at load time
           selected_vips_layers(source_path)
         else
-          MiniMagick::Image.open(source_path)
+          level = jp2_reduction_level
+          level&.positive? ? open_reduced_jp2(level) : MiniMagick::Image.open(source_path)
+        end
+      end
+
+      # A JP2 stores lower resolutions, so a thumbnail can decode one of those instead of the full image.
+      def open_reduced_jp2(level)
+        Dir.mktmpdir do |dir|
+          reduced = File.join(dir, 'reduced.tif')
+          output, status = Open3.capture2e('opj_decompress', '-i', source_path, '-o', reduced, '-r', level.to_s, **jp2_decoder_limits)
+          # ImageMagick decodes JP2s with OpenJPEG too, without these limits, so don't fall back to it.
+          raise Jp2DecodeError, "opj_decompress failed (#{status}): #{output.lines.last(5).join}" unless status.success?
+
+          MiniMagick::Image.open(reduced)
         end
       end
 
@@ -138,6 +159,42 @@ module Hydra::Derivatives::Processors
         else
           image
         end
+      end
+
+      # Each level halves both sides; stop one level early so the final resize still downsamples at least 2x.
+      def jp2_reduction_level
+        return unless size && jp2_source?
+
+        width, height, resolutions = jp2_geometry
+        return unless resolutions
+
+        target_width, target_height = size.scan(/\d+/).map(&:to_i)
+        scale = [target_width.to_f / width, target_height.to_f / height].min
+        return 0 if scale >= 1
+
+        (Math.log2(1 / scale).floor - 1).clamp(0, resolutions - 1)
+      end
+
+      def jp2_source?
+        header = File.binread(source_path, 12).to_s
+        JP2_SIGNATURES.any? { |signature| header.start_with?(signature) }
+      end
+
+      # Nil when OpenJPEG isn't installed or the header is unusable; the full image is decoded as before.
+      def jp2_geometry
+        output, status = Open3.capture2e('opj_dump', '-i', source_path, **jp2_decoder_limits)
+        return unless status.success?
+
+        origin = output.match(/x0=(\d+), y0=(\d+)/)
+        extent = output.match(/x1=(\d+), y1=(\d+)/)
+        resolutions = output[/numresolutions=(\d+)/, 1].to_i
+        return unless origin && extent
+
+        width = extent[1].to_i - origin[1].to_i
+        height = extent[2].to_i - origin[2].to_i
+        [width, height, resolutions] if width.positive? && height.positive? && resolutions.positive?
+      rescue SystemCallError
+        nil
       end
 
       def selected_vips_layers(source_path)
