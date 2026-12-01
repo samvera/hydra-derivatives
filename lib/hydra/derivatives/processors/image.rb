@@ -8,9 +8,9 @@ module Hydra::Derivatives::Processors
   class Image < Processor
     class Jp2DecodeError < StandardError; end
 
-    JP2_SIGNATURES = ["\x00\x00\x00\x0CjP  \r\n\x87\n".b, "\xFF\x4F\xFF\x51".b].freeze
-
     class_attribute :timeout
+    # Magic bytes of a JP2 file and of a bare J2K codestream.
+    class_attribute :jp2_signatures, default: ["\x00\x00\x00\x0CjP  \r\n\x87\n".b, "\xFF\x4F\xFF\x51".b].freeze
     # Process.spawn limits for the OpenJPEG tools that read JP2 sources; macOS rejects RLIMIT_AS.
     class_attribute :jp2_decoder_limits, default: { rlimit_cpu: 60 }.merge(RUBY_PLATFORM.include?('linux') ? { rlimit_as: 2 * 1024**3 } : {})
 
@@ -177,7 +177,7 @@ module Hydra::Derivatives::Processors
 
       def jp2_source?
         header = File.binread(source_path, 12).to_s
-        JP2_SIGNATURES.any? { |signature| header.start_with?(signature) }
+        jp2_signatures.any? { |signature| header.start_with?(signature) }
       end
 
       # Nil when OpenJPEG isn't installed or the header is unusable; the full image is decoded as before.
