@@ -163,6 +163,7 @@ Just add `gem 'hydra-derivatives'` to your Gemfile.
 * [GhostScript](https://www.ghostscript.com/)
 * [ImageMagick](http://www.imagemagick.org/)
 * Kakadu's [kdu_compress](http://www.kakadusoftware.com/) (optional)
+* [OpenJPEG](https://www.openjpeg.org/)'s `opj_dump` and `opj_decompress` (optional; `libopenjp2-tools` on Debian/Ubuntu). With them, resized images of JP2 sources decode a reduced resolution instead of the full image.
 * [ufraw](http://ufraw.sourceforge.net/) or [dcraw](https://dechifro.org/dcraw/)
 
 To enable LibreOffice, FFMpeg, ImageMagick, FITS support, and kdu_compress support, make sure they are on your path. Most people will put that in their .bash_profile or somewhere similar.

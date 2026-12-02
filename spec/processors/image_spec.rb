@@ -172,6 +172,107 @@ describe Hydra::Derivatives::Processors::Image do
           subject.process
         end
       end
+
+      context 'with a JP2 source file', requires_imagemagick: true do
+        subject { described_class.new(file_name, directives, output_file_service: output_file_service) }
+
+        let(:file_name) { File.join(fixture_path, 'test.jp2') }
+        let(:directives) { { size: '50x50>', format: 'png' } }
+        let(:written) { StringIO.new }
+        let(:output_file_service) { ->(io, _directives) { written.write(io.read) } }
+        let(:thumbnail_dimensions) { MiniMagick::Image.read(written.string).dimensions }
+
+        before do
+          allow(Open3).to receive(:capture2e).and_call_original
+          allow(MiniMagick::Image).to receive(:open).and_call_original
+          # Not every ImageMagick build reads JP2, so stand the TIFF it was made from in for a full decode.
+          full_decode = MiniMagick::Image.open(File.join(fixture_path, 'test.tif'))
+          allow(MiniMagick::Image).to receive(:open).with(file_name).and_return(full_decode)
+        end
+
+        it 'decodes a reduced resolution level under the decoder limits' do
+          subject.process
+
+          expect(Open3).to have_received(:capture2e)
+            .with('opj_decompress', '-i', file_name, '-o', kind_of(String), '-r', '1', **described_class.jp2_decoder_limits)
+          expect(MiniMagick::Image).not_to have_received(:open).with(file_name)
+          expect(thumbnail_dimensions).to eq [39, 50]
+          expect(described_class.jp2_decoder_limits).to include(rlimit_cpu: 60)
+        end
+
+        context 'when the JP2 is no larger than the output' do
+          let(:directives) { { size: '400x400>', format: 'png' } }
+
+          it 'decodes the full image' do
+            subject.process
+
+            expect(Open3).not_to have_received(:capture2e).with('opj_decompress', any_args)
+            expect(thumbnail_dimensions).to eq [300, 386]
+          end
+        end
+
+        context 'when OpenJPEG is not installed' do
+          before { allow(Open3).to receive(:capture2e).with('opj_dump', any_args).and_raise(Errno::ENOENT) }
+
+          it 'decodes the full image' do
+            subject.process
+
+            expect(thumbnail_dimensions).to eq [39, 50]
+          end
+        end
+
+        context 'when the JP2 header has no usable size' do
+          let(:dump) { "x0=0, y0=0\nx1=0, y1=0\nnumresolutions=4\n" }
+
+          before { allow(Open3).to receive(:capture2e).with('opj_dump', any_args).and_return([dump, instance_double(Process::Status, success?: true)]) }
+
+          it 'decodes the full image' do
+            subject.process
+
+            expect(Open3).not_to have_received(:capture2e).with('opj_decompress', any_args)
+            expect(thumbnail_dimensions).to eq [39, 50]
+          end
+        end
+
+        context 'when opj_decompress fails' do
+          let(:status) { instance_double(Process::Status, success?: false, to_s: 'pid 1 exit 1') }
+
+          before { allow(Open3).to receive(:capture2e).with('opj_decompress', any_args).and_return(["[ERROR] bad codestream\n", status]) }
+
+          it 'raises instead of decoding the full image' do
+            expect { subject.process }.to raise_error(described_class::Jp2DecodeError, /bad codestream/)
+            expect(MiniMagick::Image).not_to have_received(:open).with(file_name)
+          end
+        end
+
+        describe 'choosing a resolution level' do
+          # [description, resize geometry, [x0, y0, x1, y1, resolutions], level]
+          [
+            ['a 27 MP scan', '200x150>', [0, 0, 6000, 4470, 6], 3],
+            ['a wide scroll', '200x150>', [0, 0, 100_000, 500, 8], 7],
+            ['a wide scroll with few levels', '200x150>', [0, 0, 100_000, 500, 6], 5],
+            ['a tall scroll whose output is 1px wide', '200x150>', [0, 0, 500, 100_000, 10], 8],
+            ['an image exactly 2x the output', '200x150', [0, 0, 800, 600, 4], 1],
+            ['an image under 2x the output', '201x151', [0, 0, 800, 600, 4], nil],
+            ['an image offset on its grid', '200x150', [1, 1, 801, 601, 4], 1],
+            ['a height-only geometry', 'x150', [0, 0, 6000, 4470, 6], 3],
+            ['a width-only geometry', '200', [0, 0, 6000, 4470, 6], 3],
+            ['an enlarging geometry', '8000x8000>', [0, 0, 6000, 4470, 6], nil],
+            ['a percentage', '50%', [0, 0, 6000, 4470, 6], nil],
+            ['a forced size', '200x150!', [0, 0, 6000, 4470, 6], nil],
+            ['a fill', '200x150^', [0, 0, 6000, 4470, 6], nil],
+            ['an area', '@40000', [0, 0, 6000, 4470, 6], nil],
+            ['an offset', '200x150+10+10', [0, 0, 6000, 4470, 6], nil]
+          ].each do |description, geometry, (x0, y0, x1, y1, resolutions), level|
+            it "picks #{level.inspect} for #{description} (#{geometry})" do
+              dump = "x0=#{x0}, y0=#{y0}\nx1=#{x1}, y1=#{y1}\nnumresolutions=#{resolutions}\n"
+              allow(Open3).to receive(:capture2e).with('opj_dump', any_args).and_return([dump, instance_double(Process::Status, success?: true)])
+
+              expect(described_class.new(file_name, size: geometry).send(:jp2_reduction_level)).to eq level
+            end
+          end
+        end
+      end
     end
   end
 
