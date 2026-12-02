@@ -161,18 +161,34 @@ module Hydra::Derivatives::Processors
         end
       end
 
-      # Each level halves both sides; stop one level early so the final resize still downsamples at least 2x.
+      # The smallest stored level that's still at least 2x the resize output on both sides, so the resize still downsamples.
       def jp2_reduction_level
         return unless size && jp2_source?
 
-        width, height, resolutions = jp2_geometry
-        return unless resolutions
+        geometry = jp2_geometry
+        return unless geometry
 
-        target_width, target_height = size.scan(/\d+/).map(&:to_i)
-        scale = [target_width.to_f / width, target_height.to_f / height].min
-        return 0 if scale >= 1
+        output_width, output_height = resize_output_size(*jp2_reduced_size(geometry, 0))
+        return unless output_width
 
-        (Math.log2(1 / scale).floor - 1).clamp(0, resolutions - 1)
+        (geometry.last - 1).downto(1).find do |level|
+          width, height = jp2_reduced_size(geometry, level)
+          width >= 2 * output_width && height >= 2 * output_height
+        end
+      end
+
+      # ImageMagick's output size for W, xH or WxH, optionally with >; nil for any other geometry.
+      def resize_output_size(width, height)
+        box_width, box_height = size.match(/\A(\d+)?(?:x(\d+))?>?\z/)&.captures
+        scale = [box_width && box_width.to_f / width, box_height && box_height.to_f / height].compact.min
+        [[width * scale, 1].max, [height * scale, 1].max] if scale
+      end
+
+      # OpenJPEG halves the image's reference grid at each level, rounding up.
+      def jp2_reduced_size(geometry, level)
+        x0, y0, x1, y1 = geometry
+        divisor = 2**level
+        [x1.fdiv(divisor).ceil - x0.fdiv(divisor).ceil, y1.fdiv(divisor).ceil - y0.fdiv(divisor).ceil]
       end
 
       def jp2_source?
@@ -180,7 +196,7 @@ module Hydra::Derivatives::Processors
         jp2_signatures.any? { |signature| header.start_with?(signature) }
       end
 
-      # Nil when OpenJPEG isn't installed or the header is unusable; the full image is decoded as before.
+      # The image area's corners and resolution count; nil when OpenJPEG isn't installed or the header is unusable.
       def jp2_geometry
         output, status = Open3.capture2e('opj_dump', '-i', source_path, **jp2_decoder_limits)
         return unless status.success?
@@ -190,9 +206,8 @@ module Hydra::Derivatives::Processors
         resolutions = output[/numresolutions=(\d+)/, 1].to_i
         return unless origin && extent
 
-        width = extent[1].to_i - origin[1].to_i
-        height = extent[2].to_i - origin[2].to_i
-        [width, height, resolutions] if width.positive? && height.positive? && resolutions.positive?
+        x0, y0, x1, y1 = [origin[1], origin[2], extent[1], extent[2]].map(&:to_i)
+        [x0, y0, x1, y1, resolutions] if x1 > x0 && y1 > y0 && resolutions.positive?
       rescue SystemCallError
         nil
       end

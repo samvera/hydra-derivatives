@@ -244,6 +244,34 @@ describe Hydra::Derivatives::Processors::Image do
             expect(MiniMagick::Image).not_to have_received(:open).with(file_name)
           end
         end
+
+        describe 'choosing a resolution level' do
+          # [description, resize geometry, [x0, y0, x1, y1, resolutions], level]
+          [
+            ['a 27 MP scan', '200x150>', [0, 0, 6000, 4470, 6], 3],
+            ['a wide scroll', '200x150>', [0, 0, 100_000, 500, 8], 7],
+            ['a wide scroll with few levels', '200x150>', [0, 0, 100_000, 500, 6], 5],
+            ['a tall scroll whose output is 1px wide', '200x150>', [0, 0, 500, 100_000, 10], 8],
+            ['an image exactly 2x the output', '200x150', [0, 0, 800, 600, 4], 1],
+            ['an image under 2x the output', '201x151', [0, 0, 800, 600, 4], nil],
+            ['an image offset on its grid', '200x150', [1, 1, 801, 601, 4], 1],
+            ['a height-only geometry', 'x150', [0, 0, 6000, 4470, 6], 3],
+            ['a width-only geometry', '200', [0, 0, 6000, 4470, 6], 3],
+            ['an enlarging geometry', '8000x8000>', [0, 0, 6000, 4470, 6], nil],
+            ['a percentage', '50%', [0, 0, 6000, 4470, 6], nil],
+            ['a forced size', '200x150!', [0, 0, 6000, 4470, 6], nil],
+            ['a fill', '200x150^', [0, 0, 6000, 4470, 6], nil],
+            ['an area', '@40000', [0, 0, 6000, 4470, 6], nil],
+            ['an offset', '200x150+10+10', [0, 0, 6000, 4470, 6], nil]
+          ].each do |description, geometry, (x0, y0, x1, y1, resolutions), level|
+            it "picks #{level.inspect} for #{description} (#{geometry})" do
+              dump = "x0=#{x0}, y0=#{y0}\nx1=#{x1}, y1=#{y1}\nnumresolutions=#{resolutions}\n"
+              allow(Open3).to receive(:capture2e).with('opj_dump', any_args).and_return([dump, instance_double(Process::Status, success?: true)])
+
+              expect(described_class.new(file_name, size: geometry).send(:jp2_reduction_level)).to eq level
+            end
+          end
+        end
       end
     end
   end
