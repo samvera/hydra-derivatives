@@ -15,6 +15,7 @@ RUN apt update && apt -y install \
   libreoffice \
   git \
   dcraw \
+  libopenjp2-tools \
   libyaml-dev
 
 ARG KAKADU_ZIP

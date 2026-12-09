@@ -1,10 +1,18 @@
 # frozen_string_literal: true
 require 'mini_magick'
+require 'open3'
 require 'ruby-vips'
+require 'tmpdir'
 
 module Hydra::Derivatives::Processors
   class Image < Processor
+    class Jp2DecodeError < StandardError; end
+
     class_attribute :timeout
+    # Magic bytes of a JP2 file and of a bare J2K codestream.
+    class_attribute :jp2_signatures, default: ["\x00\x00\x00\x0CjP  \r\n\x87\n".b, "\xFF\x4F\xFF\x51".b].freeze
+    # Process.spawn limits for the OpenJPEG tools that read JP2 sources; macOS rejects RLIMIT_AS.
+    class_attribute :jp2_decoder_limits, default: { rlimit_cpu: 60 }.merge(RUBY_PLATFORM.include?('linux') ? { rlimit_as: 2 * 1024**3 } : {})
 
     def process
       timeout ? process_with_timeout : create_resized_image
@@ -112,7 +120,20 @@ module Hydra::Derivatives::Processors
           # Vips specifies pdf layers at load time
           selected_vips_layers(source_path)
         else
-          MiniMagick::Image.open(source_path)
+          level = jp2_reduction_level
+          level&.positive? ? open_reduced_jp2(level) : MiniMagick::Image.open(source_path)
+        end
+      end
+
+      # A JP2 stores lower resolutions, so a thumbnail can decode one of those instead of the full image.
+      def open_reduced_jp2(level)
+        Dir.mktmpdir do |dir|
+          reduced = File.join(dir, 'reduced.tif')
+          output, status = Open3.capture2e('opj_decompress', '-i', source_path, '-o', reduced, '-r', level.to_s, **jp2_decoder_limits)
+          # ImageMagick decodes JP2s with OpenJPEG too, without these limits, so don't fall back to it.
+          raise Jp2DecodeError, "opj_decompress failed (#{status}): #{output.lines.last(5).join}" unless status.success?
+
+          MiniMagick::Image.open(reduced)
         end
       end
 
@@ -138,6 +159,57 @@ module Hydra::Derivatives::Processors
         else
           image
         end
+      end
+
+      # The smallest stored level that's still at least 2x the resize output on both sides, so the resize still downsamples.
+      def jp2_reduction_level
+        return unless size && jp2_source?
+
+        geometry = jp2_geometry
+        return unless geometry
+
+        output_width, output_height = resize_output_size(*jp2_reduced_size(geometry, 0))
+        return unless output_width
+
+        (geometry.last - 1).downto(1).find do |level|
+          width, height = jp2_reduced_size(geometry, level)
+          width >= 2 * output_width && height >= 2 * output_height
+        end
+      end
+
+      # ImageMagick's output size for W, xH or WxH, optionally with >; nil for any other geometry.
+      def resize_output_size(width, height)
+        box_width, box_height = size.match(/\A(\d+)?(?:x(\d+))?>?\z/)&.captures
+        scale = [box_width && box_width.to_f / width, box_height && box_height.to_f / height].compact.min
+        [[width * scale, 1].max, [height * scale, 1].max] if scale
+      end
+
+      # OpenJPEG halves the image's reference grid at each level, rounding up.
+      def jp2_reduced_size(geometry, level)
+        x0, y0, x1, y1 = geometry
+        divisor = 2**level
+        [x1.fdiv(divisor).ceil - x0.fdiv(divisor).ceil, y1.fdiv(divisor).ceil - y0.fdiv(divisor).ceil]
+      end
+
+      def jp2_source?
+        header = File.binread(source_path, 12).to_s
+        jp2_signatures.any? { |signature| header.start_with?(signature) }
+      end
+
+      # The image area's corners and resolution count; nil when OpenJPEG isn't installed or the header is unusable.
+      def jp2_geometry
+        output, status = Open3.capture2e('opj_dump', '-i', source_path, **jp2_decoder_limits)
+        return unless status.success?
+
+        origin = output.match(/x0=(\d+), y0=(\d+)/)
+        extent = output.match(/x1=(\d+), y1=(\d+)/)
+        resolutions = output[/numresolutions=(\d+)/, 1].to_i
+        return unless origin && extent
+
+        x0, y0, x1, y1 = [origin[1], origin[2], extent[1], extent[2]].map(&:to_i)
+        [x0, y0, x1, y1, resolutions] if x1 > x0 && y1 > y0 && resolutions.positive?
+      rescue SystemCallError
+        nil
       end
 
       def selected_vips_layers(source_path)
