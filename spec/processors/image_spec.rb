@@ -173,6 +173,32 @@ describe Hydra::Derivatives::Processors::Image do
         end
       end
 
+      context 'when it finishes', requires_imagemagick: true do
+        let(:file_name) { File.join(fixture_path, "test.tif") }
+        let(:tmpdir) { Dir.mktmpdir }
+
+        before do
+          allow(MiniMagick).to receive(:tmpdir).and_return(tmpdir)
+          allow(Hydra::Derivatives::PersistBasicContainedOutputFileService).to receive(:call)
+        end
+
+        after { FileUtils.rm_rf(tmpdir) }
+
+        it 'removes its temporary files' do
+          subject.process
+          expect(Dir.children(tmpdir)).to be_empty
+        end
+
+        context 'with a layer' do
+          let(:directives) { { size: '100x100>', format: 'png', layer: 0 } }
+
+          it 'removes its temporary files' do
+            subject.process
+            expect(Dir.children(tmpdir)).to be_empty
+          end
+        end
+      end
+
       context 'with a JP2 source file', requires_imagemagick: true do
         subject { described_class.new(file_name, directives, output_file_service: output_file_service) }
 
