@@ -325,7 +325,6 @@ describe Hydra::Derivatives::Processors::Image do
       before do
         allow(Vips::Image).to receive(:thumbnail).and_return(mock_image)
         allow(subject.output_file_service).to receive(:call)
-        allow_any_instance_of(described_class).to receive(:`).with("vipsheader #{file_name}").and_return "300x386 uchar, 3 bands, srgb, tiffload"
       end
 
       context 'with size directive' do

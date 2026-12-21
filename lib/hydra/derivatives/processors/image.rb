@@ -225,7 +225,7 @@ module Hydra::Derivatives::Processors
         return @vips_page if defined?(@vips_page)
 
         layer = directives.fetch(:layer, false)
-        @vips_page = layer if layer && `vipsheader #{Shellwords.escape(source_path)}` =~ /pdfload/i
+        @vips_page = layer if layer && Vips::Image.new_from_file(source_path).get('vips-loader') == 'pdfload'
       end
   end
 end
