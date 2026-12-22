@@ -63,26 +63,27 @@ module Hydra::Derivatives::Processors
         end
       end
 
-      # rubocop:disable Metrics/MethodLength
+      # Vips::Image.thumbnail reads the file itself, so it can shrink on load, e.g. decode a JP2's reduced resolution.
       def create_resized_image_with_libvips
         Hydra::Derivatives::Logger.debug('[ImageProcessor] Using libvips resize method')
-        create_image do |temp_file|
-          if size
-            width, height, option = size.match(/(\d+)x(\d+)(.)?/).captures
-            # Translate imagemagick resize syntax into ruby-vips
-            size_option = case option
-                          when '>'
-                            :down
-                          when '<'
-                            :up
-                          when '!'
-                            :force
-                          end
-            temp_file.thumbnail_image(width.to_i, height: height.to_i, size: size_option)
-          end
+        return create_image unless size
+
+        width, height, option = size.match(/(\d+)x(\d+)(.)?/).captures.then { |w, h, o| [w.to_i, h.to_i, o] }
+        source = vips_page ? "#{source_path}[page=#{vips_page}]" : source_path
+        return create_image unless vips_resizes?(Vips::Image.new_from_file(source), width, height, option)
+
+        options = option == '!' ? { height: height, size: :force } : { height: height }
+        write_image_with_vips(Vips::Image.thumbnail(source, width, **options), directives)
+      end
+
+      # ImageMagick's > and < geometry flags. libvips 8.16 and earlier mis-size JP2s with size: :down or :up, so they're checked here.
+      def vips_resizes?(image, width, height, option)
+        case option
+        when '>' then image.width > width || image.height > height
+        when '<' then image.width < width && image.height < height
+        else true
         end
       end
-      # rubocop:enable Metrics/MethodLength
 
       def create_image
         if Hydra::Derivatives::ImageService.processor == :libvips
@@ -117,7 +118,6 @@ module Hydra::Derivatives::Processors
       # raw image from a different source (e.g. external file)
       def load_image_transformer
         if Hydra::Derivatives::ImageService.processor == :libvips
-          # Vips specifies pdf layers at load time
           selected_vips_layers(source_path)
         else
           level = jp2_reduction_level
@@ -213,11 +213,19 @@ module Hydra::Derivatives::Processors
       end
 
       def selected_vips_layers(source_path)
-        if `vipsheader #{Shellwords.escape(source_path)}` =~ /pdfload/i && directives.fetch(:layer, false)
-          Vips::Image.new_from_file(source_path, page: directives.fetch(:layer))
+        if vips_page
+          Vips::Image.new_from_file(source_path, page: vips_page)
         else
           Vips::Image.new_from_file(source_path)
         end
+      end
+
+      # Vips specifies PDF layers at load time.
+      def vips_page
+        return @vips_page if defined?(@vips_page)
+
+        layer = directives.fetch(:layer, false)
+        @vips_page = layer if layer && Vips::Image.new_from_file(source_path).get('vips-loader') == 'pdfload'
       end
   end
 end

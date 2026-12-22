@@ -311,7 +311,6 @@ describe Hydra::Derivatives::Processors::Image do
 
     before do
       allow(subject).to receive(:write_image_with_vips).and_call_original
-      allow(mock_image).to receive(:thumbnail_image).and_return(mock_image)
       allow(mock_image).to receive(:write_to_buffer)
     end
 
@@ -324,9 +323,8 @@ describe Hydra::Derivatives::Processors::Image do
 
     context 'with an image source file' do
       before do
-        allow(Vips::Image).to receive(:new_from_file).with(file_name).and_return(mock_image)
+        allow(Vips::Image).to receive(:thumbnail).and_return(mock_image)
         allow(subject.output_file_service).to receive(:call)
-        allow_any_instance_of(described_class).to receive(:`).with("vipsheader #{file_name}").and_return "300x386 uchar, 3 bands, srgb, tiffload"
       end
 
       context 'with size directive' do
@@ -336,7 +334,7 @@ describe Hydra::Derivatives::Processors::Image do
           let(:directives) { { label: :thumb, size: '200x300>', format: 'png', quality: 75 } }
 
           it 'interprets size directives from imagemagick/graphicsmagick syntax' do
-            expect(mock_image).to receive(:thumbnail_image).with(200, height: 300, size: :down)
+            expect(Vips::Image).to receive(:thumbnail).with(file_name, 200, height: 300)
             subject.process
           end
 
@@ -348,10 +346,28 @@ describe Hydra::Derivatives::Processors::Image do
         end
 
         context 'when sizing image up' do
-          let(:directives) { { label: :thumb, size: '200x300<' } }
+          let(:directives) { { label: :thumb, size: '400x500<' } }
 
           it 'interprets size directives from imagemagick/graphicsmagick syntax' do
-            expect(mock_image).to receive(:thumbnail_image).with(200, height: 300, size: :up)
+            expect(Vips::Image).to receive(:thumbnail).with(file_name, 400, height: 500)
+            subject.process
+          end
+        end
+
+        context 'when the image is already larger than an enlarge-only size' do
+          let(:directives) { { label: :thumb, size: '200x300<' } }
+
+          it 'leaves it at full size' do
+            expect(Vips::Image).not_to receive(:thumbnail)
+            subject.process
+          end
+        end
+
+        context 'when the image already fits a shrink-only size' do
+          let(:directives) { { label: :thumb, size: '400x500>' } }
+
+          it 'leaves it at full size' do
+            expect(Vips::Image).not_to receive(:thumbnail)
             subject.process
           end
         end
@@ -360,7 +376,7 @@ describe Hydra::Derivatives::Processors::Image do
           let(:directives) { { label: :thumb, size: '200x300!' } }
 
           it 'interprets size directives from imagemagick/graphicsmagick syntax' do
-            expect(mock_image).to receive(:thumbnail_image).with(200, height: 300, size: :force)
+            expect(Vips::Image).to receive(:thumbnail).with(file_name, 200, height: 300, size: :force)
             subject.process
           end
         end
@@ -376,19 +392,37 @@ describe Hydra::Derivatives::Processors::Image do
       let(:file_name) { File.join(fixture_path, "multipage.pdf") }
 
       context 'when no layer directive is specified' do
-        let(:directives) { { label: :thumb, size: '200x300>', format: 'png', quality: 75 } }
+        let(:directives) { { label: :thumb, size: '100x100>', format: 'png', quality: 75 } }
 
         it 'does not load the file with a specific page (i.e. defaults to first page)' do
-          expect(Vips::Image).to receive(:new_from_file).with(file_name)
+          expect(Vips::Image).to receive(:thumbnail).with(file_name, 100, height: 100).and_call_original
           subject.process
         end
       end
 
       context 'when specifying a layer' do
-        let(:directives) { { label: :thumb, size: '200x300>', format: 'png', quality: 75, layer: 1 } }
+        let(:directives) { { label: :thumb, size: '100x100>', format: 'png', quality: 75, layer: 1 } }
 
         it 'loads the file with the specified page' do
+          expect(Vips::Image).to receive(:thumbnail).with("#{file_name}[page=1]", 100, height: 100).and_call_original
+          subject.process
+        end
+      end
+
+      context 'without a size directive' do
+        let(:directives) { { label: :access, format: 'png', layer: 1 } }
+
+        it 'loads the specified page at full size' do
           expect(Vips::Image).to receive(:new_from_file).with(file_name, page: 1)
+          subject.process
+        end
+      end
+
+      context 'without size or layer directives' do
+        let(:directives) { { label: :access, format: 'png' } }
+
+        it 'loads the first page at full size' do
+          expect(Vips::Image).to receive(:new_from_file).with(file_name)
           subject.process
         end
       end
@@ -396,6 +430,22 @@ describe Hydra::Derivatives::Processors::Image do
 
     context 'when running the complete command' do
       let(:directives) { { size: '100x100>', format: 'png' } }
+
+      context 'with a JP2' do
+        let(:file_name) { File.join(fixture_path, "test.jp2") }
+        let(:output) { [] }
+
+        before do
+          allow(Hydra::Derivatives::PersistBasicContainedOutputFileService).to receive(:call) { |io, _| output << io.read }
+        end
+
+        it 'builds the thumbnail from the file, so libvips can read a reduced resolution instead of decoding it in full' do
+          expect(Vips::Image).to receive(:thumbnail).with(file_name, 100, height: 100).and_call_original
+          subject.process
+          thumbnail = Vips::Image.new_from_buffer(output.first, '')
+          expect([thumbnail.width, thumbnail.height].max).to eq 100
+        end
+      end
 
       context 'with an image' do
         let(:file_name) { File.join(fixture_path, "test.tif") }
