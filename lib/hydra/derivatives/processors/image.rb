@@ -85,17 +85,32 @@ module Hydra::Derivatives::Processors
         end
       end
 
-      def create_image
+      def create_image(&block)
         if Hydra::Derivatives::ImageService.processor == :libvips
           image = block_given? ? yield(load_image_transformer) : load_image_transformer
           write_image_with_vips(image, directives)
         else
-          xfrm = selected_layers(load_image_transformer)
-          yield(xfrm) if block_given?
-          xfrm.format(directives.fetch(:format))
-          xfrm.quality(quality.to_s) if quality
-          write_image(xfrm)
+          create_image_with_magick(&block)
         end
+      end
+
+      def create_image_with_magick
+        image = load_image_transformer
+        xfrm = selected_layers(image)
+        yield(xfrm) if block_given?
+        xfrm.format(directives.fetch(:format))
+        xfrm.quality(quality.to_s) if quality
+        write_image(xfrm)
+      ensure
+        remove_temp_files(image, xfrm)
+      end
+
+      # A converted layer is written next to the source's tempfile, and only the source owns a tempfile.
+      def remove_temp_files(image, xfrm)
+        return unless image.is_a?(MiniMagick::Image)
+
+        FileUtils.rm_f(xfrm.path) if xfrm.is_a?(MiniMagick::Image) && !xfrm.equal?(image) && xfrm.path != image.path
+        image.destroy!
       end
 
       def write_image(xfrm)
@@ -148,10 +163,6 @@ module Hydra::Derivatives::Processors
       end
 
       def selected_layers(image)
-        # A layer points at the source image's tempfile without holding a reference to it, so
-        # keep the source alive until the conversion finishes; otherwise garbage collection can
-        # delete the tempfile before ImageMagick reads it.
-        @source_image = image
         if /pdf/i.match?(image.type)
           image.layers[directives.fetch(:layer, 0)]
         elsif directives.fetch(:layer, false)
