@@ -1,4 +1,4 @@
-ARG RUBY_VERSION=3.2.2
+ARG RUBY_VERSION=3.3.14
 
 FROM rubylang/ruby:$RUBY_VERSION-dev-jammy
 
@@ -18,13 +18,16 @@ RUN apt update && apt -y install \
   libopenjp2-tools \
   libyaml-dev
 
+# Kakadu is optional, and its Linux build is x86-64 only.
 ARG KAKADU_ZIP
-RUN mkdir -p /opt/kakadu
-COPY $KAKADU_ZIP.zip /opt/kakadu/downloads/kakadu.zip
-RUN unzip /opt/kakadu/downloads/kakadu.zip \
-    && mv $KAKADU_ZIP kakadu \
-    && cp kakadu/*.so /usr/lib \
-    && cp kakadu/* /usr/bin
+COPY Dockerfile ${KAKADU_ZIP}.zip* /opt/kakadu/
+RUN if [ -n "$KAKADU_ZIP" ]; then \
+      cd /opt/kakadu \
+      && unzip -q "$KAKADU_ZIP.zip" \
+      && cp "$KAKADU_ZIP"/*.so /usr/lib \
+      && cp "$KAKADU_ZIP"/kdu_* /usr/bin \
+      && kdu_compress -version; \
+    fi
 
 RUN sed -i 's/policy domain="coder" rights="none" pattern="PDF"/policy domain="coder" rights="read|write" pattern="PDF"/' /etc/ImageMagick-6/policy.xml
 RUN sed -i 's/decode="dng:decode" command=".*"\/>$/decode="dng:decode" command="\&quot\;dcraw\&quot\; -c -q 3 -H 5 -w \&quot\;\%i\&quot\; \| \&quot\;convert\&quot\; - \&quot\;\%u\.png\&quot\;"\/>/' /etc/ImageMagick-6/delegates.xml
@@ -32,7 +35,9 @@ RUN sed -i 's/decode="dng:decode" command=".*"\/>$/decode="dng:decode" command="
 RUN addgroup --system --gid 1001 app && \
   adduser --system --ingroup app --uid 1001 --shell /bin/sh --home /app app
 
-RUN mkdir -p /app/samvera/hydra-derviatives
 WORKDIR /app/samvera/hydra-derivatives
-COPY ./ /app/samvera/hydra-derivatives
-RUN gem install bundler && bundle install --jobs=3 --retry=3 
+COPY Gemfile* hydra-derivatives.gemspec VERSION ./
+RUN gem install bundler -v '~> 2.1' && bundle install --jobs=3 --retry=3
+COPY ./ ./
+
+CMD ["bundle", "exec", "rspec"]

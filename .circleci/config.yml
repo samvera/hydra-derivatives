@@ -6,13 +6,11 @@ jobs:
     parameters:
       ruby_version:
         type: string
-      bundler_version:
-        type: string
-        default: 2.3.10
-    executor:
-      name: 'samvera/ruby_fcrepo_solr'
-      ruby_version: << parameters.ruby_version >>
-      solr_version: 7-slim
+    machine:
+      image: ubuntu-2404:current
+    environment:
+      RUBY_VERSION: << parameters.ruby_version >>
+      KAKADU_ZIP: KDU841_Demo_Apps_for_Linux-x86-64_231117
     steps:
       - samvera/cached_checkout
       - run:
@@ -24,12 +22,6 @@ jobs:
               echo "$(git branch --all --list master */master)"
             fi
             [[ -z "$(git branch --all --list master */master)" ]]
-      - run:
-          name: Install dependencies
-          command: |
-            wget -q -O - https://dl.google.com/linux/linux_signing_key.pub | sudo apt-key add -
-            sudo apt-get update
-            sudo apt-get install ghostscript libpng-dev imagemagick graphicsmagick libvips libvips-dev libvips-tools ffmpeg libreoffice dcraw libopenjp2-tools
       - restore_cache:
           name: Restore Kakadu Cache
           keys:
@@ -39,7 +31,7 @@ jobs:
           command: |
             if [ ! -f ~/downloads/kakadu.zip ]; then
               mkdir -p ~/downloads
-              wget http://kakadusoftware.com/wp-content/uploads/KDU841_Demo_Apps_for_Linux-x86-64_231117.zip -O ~/downloads/kakadu.zip
+              wget http://kakadusoftware.com/wp-content/uploads/$KAKADU_ZIP.zip -O ~/downloads/kakadu.zip
             fi
       - save_cache:
           name: Save Kakadu Cache
@@ -47,43 +39,41 @@ jobs:
           paths:
             - ~/downloads/kakadu.zip
       - run:
-          name: Install Kakadu
+          name: Build test image
           command: |
-            unzip ~/downloads/kakadu.zip
-            mv KDU841_Demo_Apps_for_Linux-x86-64_231117 kakadu
-            sudo cp kakadu/*.so /usr/lib
-            sudo cp kakadu/* /usr/bin
-            kdu_compress -version
+            cp ~/downloads/kakadu.zip "$KAKADU_ZIP.zip"
+            docker compose build test
       - run:
-          name: Modify ImageMagick security policy
-          command: sudo sed -i 's/policy domain="coder" rights="none" pattern="PDF"/policy domain="coder" rights="read|write" pattern="PDF"/' /etc/ImageMagick-6/policy.xml
+          name: Run rubocop
+          command: docker compose run --rm --no-deps test bundle exec rubocop --parallel
       - run:
-          name: Modify ImageMagick delegate for raw files
-          command: sudo sed -i 's/decode="dng:decode" command=".*"\/>$/decode="dng:decode" command="\&quot\;dcraw\&quot\; -c -q 3 -H 5 -w \&quot\;\%i\&quot\; \| \&quot\;convert\&quot\; - \&quot\;\%u\.png\&quot\;"\/>/' /etc/ImageMagick-6/delegates.xml
-
-      - samvera/bundle:
-          ruby_version: << parameters.ruby_version >>
-          bundler_version: << parameters.bundler_version >>
-          cache_version: "3"
-
-      - samvera/install_solr_core
-
-      - samvera/rubocop
-
-      - samvera/parallel_rspec
+          name: Run rspec
+          command: >
+            docker compose run --rm test bundle exec rspec --profile 10
+            --format RspecJunitFormatter --out tmp/test-results/rspec.xml
+            --format progress
+      - run:
+          name: Show Solr and Fedora logs
+          command: docker compose logs solr fcrepo
+          when: on_fail
+      - store_test_results:
+          path: tmp/test-results
+      - store_artifacts:
+          path: tmp/test-results
+          destination: test-results
 
 workflows:
   ci:
     jobs:
       - bundle_lint_test:
           name: ruby3-3
-          ruby_version: 3.3.5
+          ruby_version: 3.3.14
       - bundle_lint_test:
           name: ruby3-2
-          ruby_version: 3.2.5
+          ruby_version: 3.2.11
       - bundle_lint_test:
           name: ruby3-1
-          ruby_version: 3.1.6
+          ruby_version: 3.1.7
 
   nightly:
     triggers:
@@ -96,10 +86,10 @@ workflows:
     jobs:
       - bundle_lint_test:
           name: ruby3-3
-          ruby_version: 3.3.5
+          ruby_version: 3.3.14
       - bundle_lint_test:
           name: ruby3-2
-          ruby_version: 3.2.5
+          ruby_version: 3.2.11
       - bundle_lint_test:
           name: ruby3-1
-          ruby_version: 3.1.6
+          ruby_version: 3.1.7
