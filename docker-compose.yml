@@ -1,5 +1,3 @@
-version: '2.2'
-
 volumes:
   solr:
   fcrepo:
@@ -21,6 +19,11 @@ services:
       - .:/app
       - ./solr/config:/opt/solr/server/configsets/hydra-test
       - solr:/opt/solr/server/solr
+    healthcheck:
+      test: curl -sf http://localhost:8983/solr/hydra-test/select?q=*:*
+      interval: 5s
+      timeout: 5s
+      retries: 30
     networks:
       internal:
 
@@ -30,11 +33,20 @@ services:
       - fcrepo:/data:cached
     ports:
       - 8986:8080
+    healthcheck:
+      test: curl -sf http://localhost:8080/rest
+      interval: 5s
+      timeout: 5s
+      retries: 30
     networks:
       internal:
 
   test:
-    build: .
+    build:
+      context: .
+      args:
+        RUBY_VERSION: ${RUBY_VERSION:-3.3.14}
+        KAKADU_ZIP: ${KAKADU_ZIP:-}
     env_file:
       - test.env
     volumes:
@@ -42,5 +54,7 @@ services:
     networks:
       internal:
     depends_on:
-      - fcrepo
-      - solr
+      fcrepo:
+        condition: service_healthy
+      solr:
+        condition: service_healthy

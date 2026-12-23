@@ -245,48 +245,37 @@ Instead, each directive may contain these arguments:
 
 ## Running Tests
 
-1. Run tests with `RAILS_ENV=test bundle exec rake ci`
-
-## Running specific tests
-
-If you don't want to run the whole suite all at once like CI, do the following:
-
-1. Run the test servers with `rake derivatives:test_server`
-2. Run the tests.
-
-## Running tests with Docker
-
-First, make sure you have installed [Docker](https://www.docker.com/).
-
-Download the most recent version of the Linux Kakadu demo from [the downloads page](https://kakadusoftware.com/documentation-downloads/downloads/)
-and place it in your cloned repository. (This requires signing up with an email address.)
-
-Note the name of the zip file without the .zip extension. We will pass this name as an argument when building 
-the docker container. For example, if the name of the zip file is `KDU841_Demo_Apps_for_Linux-x86-64_231117.zip`, 
-we will pass `KDU841_Demo_Apps_for_Linux-x86-64_231117` to `docker compose build`.
-
-Within your cloned repository, tell Docker to get started installing your development environment, replacing 
-`<name of zip file>` with the name of your downloaded file above.
+With [Docker](https://www.docker.com/) installed, build the test image and run the suite:
 
 ```sh
-docker compose build --build-arg KAKADU_ZIP=<name of zip file>
-docker compose up
+docker compose build
+docker compose run --rm test
 ```
 
-This starts containers for:
+This starts Fedora and Solr and waits for them to be ready. Your checkout is mounted in the container,
+so you only need to rebuild when the Dockerfile or the gem dependencies change.
 
-  - Fedora
-  - Solr
-
-It also builds an image containing all dependencies needed for the tests.
-
-To stop the containers, type <kbd>Ctrl</kbd>+<kbd>c</kbd>. To restart the containers you need only run `docker compose up`.
-
-You can run the full test suite using the following command:
+To run specific tests, or rubocop:
 
 ```sh
-docker compose run -w /app/samvera/hydra-derivatives test sh -c "bundle exec rspec"
+docker compose run --rm test bundle exec rspec spec/processors/image_spec.rb
+docker compose run --rm test bundle exec rubocop
 ```
+
+Use `RUBY_VERSION=3.2.11 docker compose build` to test with another Ruby version, and
+`docker compose down` to stop Fedora and Solr.
+
+### Testing with Kakadu
+
+Specs that need `kdu_compress` are skipped unless Kakadu is installed; CI always runs them. To run them locally,
+download the Linux demo from [the downloads page](https://kakadusoftware.com/documentation-downloads/downloads/)
+into your checkout, then build with the zip file's name, without `.zip`:
+
+```sh
+KAKADU_ZIP=KDU841_Demo_Apps_for_Linux-x86-64_231117 docker compose build
+```
+
+The demo is x86-64 only, so on an ARM machine also set `DOCKER_DEFAULT_PLATFORM=linux/amd64` when building.
 
 # Acknowledgments
 

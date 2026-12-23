@@ -9,7 +9,8 @@ SimpleCov.formatter = SimpleCov::Formatter::MultiFormatter.new(
     SimpleCov::Formatter::HTMLFormatter
   ]
 )
-SimpleCov.minimum_coverage 100
+kdu_compress_installed = system('which kdu_compress', out: File::NULL)
+SimpleCov.minimum_coverage 100 if kdu_compress_installed
 SimpleCov.start do
   add_filter '/spec'
 end
@@ -22,6 +23,7 @@ require 'pry-byebug' unless ENV['CI']
 require 'active_fedora/cleaner'
 ActiveFedora::Base.logger = Logger.new(STDOUT)
 RSpec.configure do |config|
+  config.filter_run_excluding requires_kdu_compress: true unless kdu_compress_installed
   config.before(:each) do
     ActiveFedora::Cleaner.clean!
   end
